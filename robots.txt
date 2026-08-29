@@ -1,0 +1,7 @@
+# robots.txt — Молитовник
+User-agent: *
+Allow: /
+Disallow: /*?q=
+Crawl-delay: 1
+
+Sitemap: https://skytiger777.github.io/jesus/sitemap.xml

@@ -1,0 +1,1017 @@
+
+<!-- ==========================================================================
+     ЗАСТОСУНОК :: розділи, пошук, читач, обране
+     ========================================================================== -->
+<script>
+"use strict";
+(() => {
+
+const $  = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const store = {
+  get(k, f){ try { const v = localStorage.getItem(k); return v === null ? f : JSON.parse(v); } catch { return f; } },
+  set(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+  del(k){ try { localStorage.removeItem(k); } catch {} }
+};
+
+/* --------------------------------------------------------------------------
+   ДАНІ
+   Покажчик (data/index.js) містить назви, підрозділи, теґи й короткі витяги
+   всіх молитов. Повні тексти лежать у файлах data/c-<розділ>-<частина>.js
+   і завантажуються лише тоді, коли справді потрібні.
+   -------------------------------------------------------------------------- */
+/* Покажчик підключено з defer — на момент виконання цього скрипта його ще
+   немає. Тому дані розгортаємо не тут, а у bootData() з init(). */
+let DATA, CATS = [], CATBY = {}, P = [], BYID = {};
+
+function bootData(){
+  DATA  = window.PRAYER_DATA || { cats: [], subs: [], tags: [], items: [] };
+  CATS  = DATA.cats;
+  CATBY = Object.fromEntries(CATS.map(c => [c.id, c]));
+  P = DATA.items.map(a => ({
+    id: a[0], cat: a[1], sub: DATA.subs[a[2]], title: a[3],
+    tags: a[4].map(i => DATA.tags[i]), excerpt: a[5], part: a[6]
+  }));
+  BYID = Object.fromEntries(P.map(p => [p.id, p]));
+}
+
+/* ---- завантаження частин ---- */
+/* Мітку версії підставляє build.py за вмістом data/. Без неї браузер, який
+   уже бачив сайт, після оновлення ще годинами читав би старий покажчик. */
+const DATA_V = "__V__";
+const chunkDone = new Set(), chunkWait = {};
+function loadChunk(cat, part){
+  const key = cat + "-" + part;
+  if (chunkDone.has(key)) return Promise.resolve();
+  if (chunkWait[key]) return chunkWait[key];
+  chunkWait[key] = new Promise((res, rej) => {
+    const s = document.createElement("script");
+    s.src = "data/c-" + key + ".js" + DATA_V;
+    s.onload  = () => { chunkDone.add(key); res(); };
+    s.onerror = () => { delete chunkWait[key]; rej(new Error("Не вдалося завантажити " + s.src)); };
+    document.head.appendChild(s);
+  });
+  return chunkWait[key];
+}
+const textOf = id => (window.PRAYER_TEXT || {})[id] || null;
+const loadText = p => loadChunk(p.cat, p.part).then(() => textOf(p.id));
+
+function allChunks(onStep){
+  const jobs = [];
+  CATS.forEach(c => { for (let k = 0; k < c.p; k++) jobs.push([c.id, k]); });
+  let done = 0;
+  return jobs.reduce((chain, [c, k]) => chain.then(() =>
+    loadChunk(c, k).then(() => onStep && onStep(++done, jobs.length))
+  ), Promise.resolve());
+}
+
+/* --------------------------------------------------------------------------
+   ДОПОМІЖНЕ
+   -------------------------------------------------------------------------- */
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+const norm = s => String(s).toLowerCase().replace(/[’‘`ʼ]/g, "'").replace(/[«»„”"]/g, "").replace(/\s+/g, " ").trim();
+const isNote = l => /^\(.*\)$/.test(l.trim()) && l.length < 130;
+
+function plural(n, one, few, many){
+  const a = n % 10, b = n % 100;
+  if (a === 1 && b !== 11) return one;
+  if (a >= 2 && a <= 4 && (b < 12 || b > 14)) return few;
+  return many;
+}
+const nMolytov = n => n + " " + plural(n, "молитва", "молитви", "молитов");
+
+let toastTimer;
+function toast(msg){
+  const el = $("#toast");
+  el.textContent = msg; el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 2800);
+}
+
+/* --------------------------------------------------------------------------
+   СТАН
+   -------------------------------------------------------------------------- */
+const PAGE = 24;
+const state = {
+  view: "cats",            // cats | cat | search | favs
+  cat: null, sub: null, query: "",
+  limit: PAGE,
+  deep: false,             // чи шукати також у повних текстах
+  favs: new Set(store.get("molytovnyk:favs", [])),
+  visible: [], current: -1,
+  sizeStep: store.get("molytovnyk:size", 0)
+};
+document.documentElement.style.setProperty("--reader-size", [1.22, 1.38, 1.56][state.sizeStep] + "rem");
+
+/* --------------------------------------------------------------------------
+   ВІДБІР
+   -------------------------------------------------------------------------- */
+function haystack(p){
+  const deep = state.deep ? (textOf(p.id) || []).join(" ") : "";
+  return norm(p.title + " " + p.sub + " " + p.tags.join(" ") + " " + p.excerpt + " " + deep);
+}
+
+function select(){
+  const q = norm(state.query);
+  let list = P;
+  /* Запит шукає по всьому молитовнику: звужувати його мовчки до відкритого
+     розділу означало б ховати від людини те, що вона просила знайти.
+     Виняток — «Збережені»: там пошук природно лишається в межах обраного. */
+  if (state.view === "favs")           list = P.filter(p => state.favs.has(p.id));
+  else if (state.view === "cat" && !q) list = P.filter(p => p.cat === state.cat && (!state.sub || p.sub === state.sub));
+  if (q) list = list.filter(p => haystack(p).includes(q));
+  return list;
+}
+
+/* --------------------------------------------------------------------------
+   ВІДМАЛЬОВУВАННЯ
+   -------------------------------------------------------------------------- */
+function catsHTML(){
+  return CATS.map((c, i) => `
+    <button class="cat-tile reveal" data-delay="${i % 4}" type="button" data-cat="${c.id}"
+            aria-current="${state.view === "cat" && state.cat === c.id}">
+      <figure><svg viewBox="0 0 64 64" aria-hidden="true"><use href="#${c.art}"></use></svg></figure>
+      <span class="cat-tile-body">
+        <h3>${esc(c.name)}</h3>
+        <p>${esc(c.desc)}</p>
+        <b>${nMolytov(c.n)}</b>
+      </span>
+    </button>`).join("");
+}
+
+function cardHTML(p, n){
+  const c = CATBY[p.cat] || { art: "art-cross", short: "" };
+  return `
+  <article class="card glass tilt reveal" data-delay="${n % 3}" data-id="${p.id}" tabindex="0" role="button"
+           aria-label="Відкрити молитву: ${esc(p.title)}">
+    <div class="card-media">
+      <div class="card-art"><svg viewBox="0 0 64 64" aria-hidden="true"><use href="#${c.art}"></use></svg></div>
+      <span class="card-num">№ ${String(n).padStart(2, "0")}</span>
+      <button class="card-fav" type="button" data-fav="${p.id}"
+              aria-pressed="${state.favs.has(p.id)}" aria-label="Зберегти молитву «${esc(p.title)}»">
+        <svg viewBox="0 0 24 24"><use href="#i-star"></use></svg>
+      </button>
+    </div>
+    <div class="card-body">
+      <p class="card-kicker" title="${esc(p.sub)}">${esc(p.sub)}</p>
+      <h4>${esc(p.title)}</h4>
+      <p>${esc(p.excerpt)}</p>
+      <div class="card-foot">
+        <div class="card-tags">${p.tags.slice(0, 2).map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>
+        <span class="card-open">Читати <svg viewBox="0 0 24 24"><use href="#i-arrow"></use></svg></span>
+      </div>
+    </div>
+  </article>`;
+}
+
+function subsHTML(){
+  if (state.view !== "cat" || state.query) return "";
+  const list = P.filter(p => p.cat === state.cat);
+  const subs = [...new Set(list.map(p => p.sub))];
+  if (subs.length < 2) return "";
+  return `<button class="chip" type="button" data-sub="" aria-pressed="${!state.sub}">Усі <b>${list.length}</b></button>` +
+    subs.map(s => `<button class="chip" type="button" data-sub="${esc(s)}" aria-pressed="${state.sub === s}">
+        ${esc(s)} <b>${list.filter(p => p.sub === s).length}</b></button>`).join("");
+}
+
+function crumbHTML(title, count){
+  return `<div class="crumb">
+      <button type="button" id="crumb-back"><svg viewBox="0 0 24 24"><use href="#i-arrow"></use></svg> Усі розділи</button>
+    </div>
+    <header class="cat-head"><h3>${esc(title)}</h3><span>${nMolytov(count)}</span></header>`;
+}
+
+function render(){
+  $("#cats").innerHTML = catsHTML();
+
+  const subs = subsHTML();
+  $("#subs-row").hidden = !subs;
+  $("#chips").innerHTML = subs;
+
+  state.visible = select();
+  const host = $("#catalog");
+  const shown = state.visible.slice(0, state.limit);
+
+  if (state.view === "cats" && !state.query){
+    host.innerHTML = "";
+    $("#empty").hidden = true;
+    $("#result-line").innerHTML = "&nbsp;";
+    return finish();
+  }
+
+  if (!state.visible.length){
+    host.innerHTML = "";
+    $("#empty").hidden = false;
+    $("#empty-text").innerHTML = state.view === "favs"
+      ? "Ви ще не зберегли жодної молитви.<br>Натисніть зірку на картці, щоб додати її сюди."
+      : "За цим запитом молитов не знайдено.<br>Спробуйте інше слово — або поверніться до розділів.";
+  } else {
+    $("#empty").hidden = true;
+    let head = "";
+    if (state.query && state.view !== "favs") head = crumbHTML("Результати пошуку", state.visible.length);
+    else if (state.view === "cat")            head = crumbHTML(CATBY[state.cat].name, state.visible.length);
+    else if (state.view === "favs")           head = crumbHTML("Збережені молитви", state.visible.length);
+
+    const desc = (state.view === "cat" && !state.query)
+      ? `<p class="cat-desc">${esc(CATBY[state.cat].desc)}</p>` : "";
+
+    let n = 0;
+    host.innerHTML = `<section class="cat-block">${head}${desc}
+        <div class="grid">${shown.map(p => cardHTML(p, ++n)).join("")}</div>
+        ${state.visible.length > shown.length
+          ? `<div class="more-wrap"><button class="btn btn--ghost" type="button" id="more">
+               Показати ще ${Math.min(PAGE, state.visible.length - shown.length)}
+               <span style="opacity:.6">із ${state.visible.length - shown.length}</span></button></div>`
+          : ""}
+      </section>`;
+  }
+
+  const line = $("#result-line");
+  if (state.query){
+    line.textContent = nMolytov(state.visible.length) + (state.deep ? " · у повних текстах" : "");
+    if (!state.deep) line.innerHTML += ` · <button type="button" id="go-deep"
+        style="font:inherit;color:var(--accent);text-decoration:underline;letter-spacing:inherit">шукати в текстах</button>`;
+  } else {
+    line.innerHTML = state.view === "cats" ? "&nbsp;" : nMolytov(state.visible.length);
+  }
+  finish();
+}
+
+function finish(){ observeReveals(); bindTilt(); }
+
+/* --------------------------------------------------------------------------
+   ПОЯВА ПРИ ПРОКРУЧУВАННІ
+   -------------------------------------------------------------------------- */
+let revealObserver, fallbackOn = false, sweep = () => {};
+
+function show(el){
+  el.classList.add("in");
+  setTimeout(() => el.classList.remove("reveal", "in"), 1100);
+}
+
+let revealTimer = 0, ioFired = false;
+
+/* Запасний шлях працює ЗАВЖДИ, паралельно зі спостерігачем: у частині середовищ
+   (вебв’ю, вкладки без рендеру) IntersectionObserver не надсилає оновлень, і тоді
+   каталог лишився б невидимим назавжди. Перевірка дешева — щойно елемент показано,
+   він випадає з вибірки `.reveal:not(.in)`. */
+function startFallback(){
+  if (fallbackOn){ sweep(); armTimer(); return; }
+  fallbackOn = true;
+  let ticking = false;
+  sweep = () => {
+    ticking = false;
+    const edge = innerHeight - 70;
+    $$(".reveal:not(.in)").forEach(el => { if (el.getBoundingClientRect().top < edge) show(el); });
+  };
+  const onScroll = () => { if (!ticking){ ticking = true; requestAnimationFrame(sweep); } };
+  addEventListener("scroll",    onScroll, { passive:true });
+  addEventListener("resize",    onScroll, { passive:true });
+  addEventListener("wheel",     onScroll, { passive:true });
+  addEventListener("touchmove", onScroll, { passive:true });
+  sweep();
+  armTimer();
+}
+
+/* Остання лінія оборони. У частині вебв’ю — зокрема у вбудованих браузерах
+   застосунків, якими часто відкривають надіслані посилання — мовчать
+   і спостерігач, і події прокручування, і requestAnimationFrame. Тоді каталог
+   лишався б назавжди прозорим. Кілька секунд переглядаємо вибірку за таймером;
+   він зупиняється сам, щойно показувати більше нічого. */
+function armTimer(){
+  clearInterval(revealTimer);
+  let ticks = 0;
+  revealTimer = setInterval(() => {
+    sweep();
+    if (++ticks > 26 || !document.querySelector(".reveal:not(.in)")){
+      clearInterval(revealTimer);
+      /* Спостерігач за весь цей час жодного разу не озвався — середовище не
+         вміє повідомляти про появу. Далі покладатися на прокручування не можна,
+         тож показуємо решту одразу: краще без анімації, ніж порожня сторінка. */
+      if (!ioFired) $$(".reveal:not(.in)").forEach(el => show(el));
+    }
+  }, 420);
+}
+
+function observeReveals(){
+  if (!("IntersectionObserver" in window)){ startFallback(); return; }
+  /* Поріг саме 0: секції вищі за екран і відсоткового порогу не досягли б. */
+  revealObserver = revealObserver || new IntersectionObserver((entries, obs) => {
+    ioFired = true;
+    entries.forEach(en => { if (en.isIntersecting){ obs.unobserve(en.target); show(en.target); } });
+  }, { threshold: 0, rootMargin: "0px 0px -70px 0px" });
+  $$(".reveal:not(.in)").forEach(e => revealObserver.observe(e));
+  startFallback();
+}
+
+/* --------------------------------------------------------------------------
+   ЗАСТОСУНОК НА ПРИСТРОЇ
+
+   Службовий скрипт дає дві речі: піктограму на екрані телефона й читання
+   без мережі. Реєструємо його тільки там, де він справді працює: з file://
+   служби недоступні, і спроба лише насмітила б помилкою в консолі.
+   -------------------------------------------------------------------------- */
+let swReg = null, installEvent = null;
+
+function bindApp(){
+  if ("serviceWorker" in navigator && location.protocol.startsWith("http")){
+    /* init() і сам викликається з load, тож чекати на цю подію тут не можна —
+       вона вже сталася і вдруге не настане. Реєструємо одразу. */
+    navigator.serviceWorker.register("sw.js").then(r => {
+      swReg = r;
+      $("#offline-line").hidden = false;
+      askCacheState();
+      /* Перше відвідування: службовий скрипт ще не керує сторінкою і про
+         вміст сховища не розповість. Питаємо, щойно він візьме кермо. */
+      navigator.serviceWorker.ready.then(askCacheState);
+    }).catch(e => console.warn("Службовий скрипт не зареєструвався:", e));
+    navigator.serviceWorker.addEventListener("message", e => {
+      const m = e.data || {};
+      if (m.type === "cacheState") paintCacheState(m.chunks);
+    });
+  }
+
+  /* Браузер сам вирішує, коли сайт гідний встановлення. Ловимо цю мить. */
+  addEventListener("beforeinstallprompt", e => {
+    e.preventDefault();
+    installEvent = e;
+    if (!store.get("molytovnyk:no-install", false) && !standalone()) showInstall(true);
+  });
+
+  addEventListener("appinstalled", () => {
+    installEvent = null; showInstall(false);
+    toast("Молитовник додано на екран пристрою");
+  });
+
+  $("#install-go").addEventListener("click", async () => {
+    showInstall(false);
+    if (!installEvent) return;
+    const e = installEvent; installEvent = null;
+    e.prompt();
+    try { await e.userChoice; } catch {}
+  });
+
+  $("#install-no").addEventListener("click", () => {
+    store.set("molytovnyk:no-install", true);
+    showInstall(false);
+  });
+
+  $("#offline-go").addEventListener("click", saveOffline);
+}
+
+const standalone = () =>
+  matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+
+function showInstall(on){
+  const bar = $("#install-bar");
+  if (on){
+    bar.hidden = false;
+    void bar.offsetHeight;                    /* примусовий reflow замість rAF */
+    setTimeout(() => bar.classList.add("show"), 900);
+  } else {
+    bar.classList.remove("show");
+    setTimeout(() => { bar.hidden = true; }, 600);
+  }
+}
+
+function askCacheState(){
+  const sw = navigator.serviceWorker.controller;
+  if (sw) sw.postMessage({ type: "cacheState" });
+}
+
+function totalChunks(){ return CATS.reduce((n, c) => n + c.p, 0); }
+
+function paintCacheState(n){
+  const all = totalChunks();
+  const line = $("#offline-state"), btn = $("#offline-go");
+  if (!all) return;
+  if (n >= all){
+    line.textContent = "усі молитви вже на пристрої";
+    btn.disabled = true;
+    btn.textContent = "Збережено";
+  } else if (n > 0){
+    line.textContent = "на пристрої " + Math.round(n / all * 100) + "% текстів";
+  } else {
+    line.textContent = "щоб читати без інтернету";
+  }
+}
+
+async function saveOffline(){
+  const btn = $("#offline-go"), line = $("#offline-state");
+  btn.disabled = true;
+  try {
+    await allChunks((done, all) => {
+      line.textContent = "завантажено " + done + " із " + all;
+    });
+    line.textContent = "усі молитви вже на пристрої";
+    btn.textContent = "Збережено";
+    toast("Молитовник працюватиме без інтернету");
+  } catch {
+    btn.disabled = false;
+    line.textContent = "не вдалося завантажити — перевірте зв\u2019язок";
+  }
+}
+
+/* --------------------------------------------------------------------------
+   3D-НАХИЛ КАРТОК
+   -------------------------------------------------------------------------- */
+function bindTilt(){
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  if (!matchMedia("(hover: hover) and (pointer: fine)").matches) return;
+  $$(".tilt:not([data-tilt])").forEach(card => {
+    card.dataset.tilt = "1";
+    let frame = 0;
+    card.addEventListener("pointermove", e => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        const r = card.getBoundingClientRect();
+        const px = (e.clientX - r.left) / r.width  - 0.5;
+        const py = (e.clientY - r.top)  / r.height - 0.5;
+        card.style.transform =
+          `perspective(1000px) rotateX(${(-py * 7).toFixed(2)}deg) rotateY(${(px * 9).toFixed(2)}deg) translateY(-6px) scale(1.012)`;
+      });
+    });
+    card.addEventListener("pointerleave", () => { card.style.transform = ""; });
+  });
+}
+
+/* --------------------------------------------------------------------------
+   ЧИТАЧ
+   -------------------------------------------------------------------------- */
+const reader = {
+  el: $("#reader"), id: null, lastFocus: null, token: 0,
+
+  open(id, push = true){
+    speech.stop();                       /* інакше «Попередня» читала б стару молитву */
+    const p = BYID[id];
+    if (!p) return;
+    const idx = state.visible.findIndex(x => x.id === id);
+    state.current = idx;
+    this.id = id;
+    const token = ++this.token;
+
+    $("#reader-kicker").textContent = (CATBY[p.cat] ? CATBY[p.cat].name + " · " : "") + p.sub;
+    $("#reader-title").textContent  = p.title;
+    $("#reader-body").innerHTML = `<div class="reader-loading"><i></i><span>Завантажуємо текст…</span></div>`;
+    $("#reader-body").scrollTop = 0;
+
+    const fav = state.favs.has(id);
+    $("#t-fav").setAttribute("aria-pressed", String(fav));
+    $("#t-fav").querySelector("span").textContent = fav ? "Збережено" : "Зберегти";
+    $("#t-prev").disabled = idx <= 0;
+    $("#t-next").disabled = idx < 0 || idx >= state.visible.length - 1;
+
+    if (this.el.hidden){
+      this.lastFocus = document.activeElement;
+      this.el.hidden = false;
+      void this.el.offsetHeight;              /* примусовий reflow замість rAF:
+                                                 у деяких середовищах кадр не настає */
+      this.el.classList.add("open");
+      document.body.classList.add("reader-open");
+      setTimeout(() => $("#reader-body").focus(), 60);
+    }
+
+    loadText(p).then(text => {
+      if (token !== this.token) return;
+      if (!text){ $("#reader-body").innerHTML = `<p class="note">Текст цієї молитви не вдалося завантажити.</p>`; return; }
+      $("#reader-body").innerHTML = text.map((l, i) =>
+        isNote(l) ? `<p class="note">${esc(l)}</p>`
+                  : `<p${i === 0 ? ' class="drop"' : ""}>${esc(l)}</p>`).join("");
+    }).catch(() => {
+      if (token !== this.token) return;
+      $("#reader-body").innerHTML = `<p class="note">Не вдалося завантажити текст. Перевірте з’єднання і спробуйте ще раз.</p>`;
+    });
+
+    if (push && location.hash !== "#m/" + id) history.pushState({ m:id }, "", "#m/" + id);
+  },
+
+  close(push = true){
+    speech.stop();
+    speakHelp(false);
+    this.token++;
+    this.el.classList.remove("open");
+    document.body.classList.remove("reader-open");
+    setTimeout(() => { this.el.hidden = true; }, 450);
+    if (this.lastFocus) this.lastFocus.focus();
+    this.id = null;
+    if (push && location.hash.startsWith("#m/")) history.pushState({}, "", location.pathname + location.search);
+  },
+
+  step(d){
+    const i = state.current + d;
+    if (i >= 0 && i < state.visible.length) this.open(state.visible[i].id);
+  }
+};
+
+reader.el.addEventListener("keydown", e => {
+  if (e.key !== "Tab") return;
+  const f = $$('button:not([disabled]), [tabindex="0"]', $(".reader-panel"));
+  if (!f.length) return;
+  const first = f[0], last = f[f.length - 1];
+  if (e.shiftKey && document.activeElement === first){ e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last){ e.preventDefault(); first.focus(); }
+});
+
+/* Пояснення, чого бракує для озвучення. Текст залежить від пристрою:
+   шлях у налаштуваннях на Android і на комп'ютері різний. */
+function speakHelp(show){
+  const box = $("#speak-help");
+  if (!show){ if (box) box.remove(); return; }
+  if (box) return;
+  const android = /android/i.test(navigator.userAgent);
+  const apple   = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  const steps = android
+    ? "Налаштування \u2192 Спеціальні можливості \u2192 Синтез мовлення \u2192 Google \u2192 " +
+      "Мова \u2192 <code>Українська</code>. Пакет треба завантажити \u2014 з коробки його зазвичай немає."
+    : apple
+    ? "Налаштування \u2192 Універсальний доступ \u2192 Вимовляння \u2192 Голоси \u2192 " +
+      "<code>Українська</code>."
+    : "Параметри Windows \u2192 Час і мова \u2192 Мова та регіон \u2192 <code>Українська</code> \u2192 " +
+      "три крапки \u2192 Параметри мови \u2192 Мовлення \u2192 Завантажити. " +
+      "Після цього перезапустіть браузер.";
+  const el = document.createElement("div");
+  el.className = "speak-help";
+  el.id = "speak-help";
+  el.innerHTML = "<b>Немає українського голосу</b>Щоб слухати молитви, у пристрої має бути " +
+    "встановлений синтез мовлення українською. " + steps +
+    '<button type="button" id="speak-help-close">Зрозуміло, приховати</button>';
+  const body = $("#reader-body");
+  body.insertBefore(el, body.firstChild);
+  body.scrollTop = 0;
+  $("#speak-help-close").addEventListener("click", () => speakHelp(false));
+}
+
+/* --------------------------------------------------------------------------
+   ОЗВУЧЕННЯ
+   -------------------------------------------------------------------------- */
+/* --------------------------------------------------------------------------
+   ОЗВУЧЕННЯ
+
+   Однією реплікою молитву не прочитати. Синтезатори Chrome і Android
+   обривають довгі висловлювання приблизно на п’ятнадцятій секунді, а молитва
+   на кілька тисяч знаків — це хвилини. Тому текст ріжемо на короткі уривки
+   по реченнях і промовляємо їх чергою.
+
+   Друга пастка — голоси. Перший виклик getVoices() у Chrome майже завжди
+   повертає порожній список: голоси підвантажуються згодом. І окремо: якщо в
+   системі взагалі немає українського голосу, синтезатор мовчить, не подавши
+   жодної помилки. Тому за початком стежить сторож, який через півтори секунди
+   тиші пояснює людині, що саме треба встановити.
+   -------------------------------------------------------------------------- */
+const speech = {
+  on: false,
+  supported: "speechSynthesis" in window && "SpeechSynthesisUtterance" in window,
+  queue: [], idx: 0, voice: null, warned: false,
+  guard: 0, pulse: 0, beat: 0,
+
+  toggle(){
+    if (!this.supported){ toast("Браузер не підтримує озвучення"); return; }
+    this.on ? this.stop() : this.start();
+  },
+
+  voices(){ try { return speechSynthesis.getVoices() || []; } catch { return []; } },
+
+  pickVoice(){
+    const all = this.voices();
+    return all.find(v => /^uk/i.test(v.lang || "")) ||
+           all.find(v => /uk[-_]UA/i.test(v.voiceURI || "")) || null;
+  },
+
+  /* Ріжемо по межах речень; задовгі речення додатково — по пробілах. */
+  chunk(text){
+    const out = [];
+    (text.match(/[^.!?\u2026]+[.!?\u2026]*\s*/g) || [text]).forEach(raw => {
+      let part = raw.trim();
+      while (part.length > 150){
+        let cut = part.lastIndexOf(" ", 150);
+        if (cut < 60) cut = 150;
+        out.push(part.slice(0, cut));
+        part = part.slice(cut).trim();
+      }
+      if (part) out.push(part);
+    });
+    return out;
+  },
+
+  start(){
+    const t = reader.id && textOf(reader.id);
+    if (!t){ toast("Текст ще завантажується"); return; }
+
+    const run = () => {
+      this.voice = this.pickVoice();
+      this.queue = this.chunk(t.join(" "));
+      this.idx   = 0;
+      if (!this.queue.length){ toast("Немає що озвучувати"); return; }
+      this.on = true; this.paint();
+      /* Без українського голосу читання дає не молитву, а безлад: чужий
+         голос вимовляє кирилицю за своїми правилами. Краще чесно пояснити,
+         чого бракує, ніж вдавати, що все гаразд. */
+      if (!this.voice){ this.on = false; this.paint(); speakHelp(true); return; }
+      try { speechSynthesis.cancel(); } catch {}
+      /* Chrome інколи глушить speak(), викликаний упритул після cancel() */
+      setTimeout(() => { if (this.on) this.next(); }, 140);
+      this.watch();
+    };
+
+    /* Голосів ще немає — чекаємо на подію, але не довше пів секунди */
+    if (!this.voices().length){
+      let fired = false;
+      const go = () => { if (!fired){ fired = true; run(); } };
+      try { speechSynthesis.addEventListener("voiceschanged", go, { once:true }); } catch {}
+      setTimeout(go, 500);
+    } else run();
+  },
+
+  next(){
+    if (!this.on) return;
+    if (this.idx >= this.queue.length){ this.stop(); toast("Молитву прочитано"); return; }
+    const u = new SpeechSynthesisUtterance(this.queue[this.idx++]);
+    u.lang = "uk-UA"; u.rate = 0.9; u.pitch = 1;
+    if (this.voice) u.voice = this.voice;
+    u.onstart = () => { this.beat = Date.now(); };
+    u.onend   = () => { this.beat = Date.now(); this.next(); };
+    u.onerror = e => {
+      /* «interrupted» і «canceled» — це наша ж зупинка, не збій */
+      if (e && (e.error === "interrupted" || e.error === "canceled")) return;
+      this.fail();
+    };
+    this.beat = Date.now();
+    try { speechSynthesis.speak(u); } catch { this.fail(); }
+  },
+
+  watch(){
+    clearTimeout(this.guard);
+    /* Нічого не зазвучало — пояснюємо, чому саме */
+    this.guard = setTimeout(() => {
+      if (this.on && !speechSynthesis.speaking && !speechSynthesis.pending) this.fail();
+    }, 1800);
+
+    /* Буває, що синтезатор губить ланцюжок і onend не приходить. Якщо тиша
+       триває понад півтори секунди, а черга не скінчилась — рушаємо далі. */
+    clearInterval(this.pulse);
+    this.pulse = setInterval(() => {
+      if (!this.on){ clearInterval(this.pulse); return; }
+      if (speechSynthesis.speaking || speechSynthesis.pending) return;
+      if (Date.now() - this.beat > 1500 && this.idx < this.queue.length) this.next();
+    }, 700);
+  },
+
+  fail(){
+    this.stop();
+    if (this.voice) toast("Не вдалося озвучити молитву");
+    else speakHelp(true);
+  },
+
+  stop(){
+    clearTimeout(this.guard); clearInterval(this.pulse);
+    this.queue = []; this.idx = 0;
+    if (this.supported){ try { speechSynthesis.cancel(); } catch {} }
+    this.on = false; this.paint();
+  },
+
+  paint(){
+    const b = $("#t-speak");
+    b.setAttribute("aria-pressed", String(this.on));
+    b.querySelector("span").textContent = this.on ? "Зупинити" : "Слухати";
+    b.querySelector("use").setAttribute("href", this.on ? "#i-stop" : "#i-speak");
+  }
+};
+
+/* --------------------------------------------------------------------------
+   ОБРАНЕ
+   -------------------------------------------------------------------------- */
+function toggleFav(id){
+  state.favs.has(id) ? state.favs.delete(id) : state.favs.add(id);
+  store.set("molytovnyk:favs", [...state.favs]);
+  const on = state.favs.has(id);
+  toast(on ? "Молитву збережено" : "Молитву прибрано зі збережених");
+
+  $$(`[data-fav="${CSS.escape(id)}"]`).forEach(b => b.setAttribute("aria-pressed", String(on)));
+  if (reader.id === id){
+    $("#t-fav").setAttribute("aria-pressed", String(on));
+    $("#t-fav").querySelector("span").textContent = on ? "Збережено" : "Зберегти";
+  }
+  if (state.view === "favs"){ const y = scrollY; render(); scrollTo(0, y); }
+}
+
+/* --------------------------------------------------------------------------
+   МОЛИТВА ДНЯ
+   -------------------------------------------------------------------------- */
+function partOfDay(){
+  const h = new Date().getHours();
+  if (h >= 4  && h < 11) return { rx:/ранков|ранішн/i, label:"Ранкова пора", word:"Ранок" };
+  if (h >= 11 && h < 17) return { rx:/в часі дня|принагідн/i, label:"У часі дня", word:"День" };
+  if (h >= 17 && h < 23) return { rx:/вечірн/i, label:"Вечірня пора", word:"Вечір" };
+  return { rx:/вечірн/i, label:"Нічна тиша", word:"Ніч" };
+}
+
+function paintToday(){
+  const t = partOfDay();
+  let pool = P.filter(p => t.rx.test(p.sub) && p.excerpt.length > 90);
+  if (pool.length < 3) pool = P.filter(p => p.cat === "shchodenni");
+  if (!pool.length) pool = P.slice(0, 50);
+
+  const d = new Date();
+  const seed = d.getFullYear() * 1000 + Math.floor((d - new Date(d.getFullYear(), 0, 0)) / 864e5);
+  const p = pool[seed % pool.length];
+
+  $("#today-kicker").textContent  = t.label + " · молитва на сьогодні";
+  $("#today-title").textContent   = p.title;
+  $("#today-excerpt").textContent = p.excerpt;
+  $("#today-open").onclick = () => reader.open(p.id);
+  $("#stat-time").textContent  = t.word;
+  $("#stat-total").textContent = P.length;
+  $("#stat-cats").textContent  = CATS.length;
+  $("#footer-count").textContent = nMolytov(P.length) + " у " + CATS.length + " розділах";
+}
+
+/* --------------------------------------------------------------------------
+   СТРУКТУРОВАНІ ДАНІ ТА FAQ
+   -------------------------------------------------------------------------- */
+const BASE = "https://skytiger777.github.io/jesus/";
+
+let FAQ = [];
+function faqList(){ return [
+  { q:"Скільки молитов у збірнику і як вони впорядковані?",
+    a:"У молитовнику " + P.length + " текстів, розподілених на " + CATS.length + " розділів — від щоденного правила " +
+      "та молитов до Святої Трійці, Ісуса Христа й Матері Божої до вервиці, акафістів, дев’ятниць і хресної дороги. " +
+      "Усередині розділів молитви згруповані за підрозділами, як у друкованому молитовнику." },
+  { q:"З чого починати щоденне молитовне правило?",
+    a:"Правило починають початковими молитвами: «В ім’я Отця, і Сина, і Святого Духа», далі — «Слава Тобі, Боже наш», " +
+      "Господня молитва «Отче наш», «Богородице Діво» та «Символ віри». Усі вони — в розділі «Щоденні молитви»." },
+  { q:"Чим акафіст відрізняється від молебня і дев’ятниці?",
+    a:"Акафіст — це хвалебна пісня з тринадцяти кондаків та дванадцяти ікосів, яку співають або читають стоячи. " +
+      "Молебень — коротше богослужіння прохання чи подяки. Дев’ятниця — молитва, яку повторюють дев’ять днів поспіль " +
+      "у певному намірі. Кожному з цих чинів відведено окремий розділ." },
+  { q:"Як знайти молитву на конкретну потребу?",
+    a:"Скористайтеся пошуком угорі каталогу: він шукає за назвою, підрозділом і теґами. Якщо потрібного не знайшлося, " +
+      "натисніть «шукати в текстах» — тоді пошук пройде по повних текстах усіх молитов збірника." },
+  { q:"Чи можна молитися своїми словами?",
+    a:"Так. Усталені тексти дають форму й слова тоді, коли їх бракує, але не заміняють живої розмови з Богом. " +
+      "Церква радить починати й завершувати усталеною молитвою, а між ними класти власне прохання." },
+  { q:"Чи зберігаються молитви, які я позначив?",
+    a:"Так, але лише у вашому браузері. Перелік збережених молитов не надсилається на жоден сервер і не " +
+      "передається третім особам — він зникне, якщо очистити дані сайту." }
+]; }
+
+function buildFAQ(){
+  $("#faq").innerHTML = FAQ.map((f, i) => `
+    <details${i === 0 ? " open" : ""}>
+      <summary>${esc(f.q)}</summary>
+      <div class="answer">${esc(f.a)}</div>
+    </details>`).join("");
+}
+
+function buildLD(){
+  $("#ld-collection").textContent = JSON.stringify({
+    "@context":"https://schema.org", "@type":"CollectionPage",
+    "@id": BASE + "#collection",
+    name:"Молитовник — молитви українською мовою",
+    description:"Збірник із " + P.length + " молитов у " + CATS.length + " розділах.",
+    inLanguage:"uk-UA", isAccessibleForFree:true,
+    mainEntity:{
+      "@type":"ItemList", numberOfItems: CATS.length, itemListOrder:"https://schema.org/ItemListOrderAscending",
+      itemListElement: CATS.map((c, i) => ({
+        "@type":"ListItem", position:i + 1, name:c.name,
+        item:{ "@type":"CreativeWorkSeries", "@id": BASE + "#c/" + c.id,
+               name:c.name, description:c.desc, inLanguage:"uk-UA",
+               numberOfItems:c.n, isAccessibleForFree:true }
+      }))
+    }
+  }, null, 2);
+
+  $("#ld-faq").textContent = JSON.stringify({
+    "@context":"https://schema.org", "@type":"FAQPage",
+    mainEntity: FAQ.map(f => ({ "@type":"Question", name:f.q,
+      acceptedAnswer:{ "@type":"Answer", text:f.a } }))
+  }, null, 2);
+}
+
+function buildFooter(){
+  const half = Math.ceil(CATS.length / 2);
+  const li = c => `<li><a data-cat="${c.id}">${esc(c.name)}</a></li>`;
+  $("#footer-cats-a").innerHTML = CATS.slice(0, half).map(li).join("");
+  $("#footer-cats-b").innerHTML = CATS.slice(half).map(li).join("");
+}
+
+/* --------------------------------------------------------------------------
+   ТЕМА
+   -------------------------------------------------------------------------- */
+const theme = {
+  set(mode, remember = true){
+    document.documentElement.setAttribute("data-theme", mode);
+    $("#theme-icon").querySelector("use").setAttribute("href", mode === "dark" ? "#i-sun" : "#i-moon");
+    $("#theme-toggle").setAttribute("aria-label", mode === "dark" ? "Увімкнути світлу тему" : "Увімкнути нічну тему");
+    if (remember) store.set("molytovnyk:theme", mode);
+    if (window.SacredBackground) window.SacredBackground.setDark(mode === "dark");
+  },
+  init(){
+    const saved = store.get("molytovnyk:theme", null);
+    this.set(saved || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"), false);
+  },
+  toggle(){ this.set(document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark"); }
+};
+
+/* --------------------------------------------------------------------------
+   НАВІГАЦІЯ
+   -------------------------------------------------------------------------- */
+function openCat(id, push = true){
+  if (!CATBY[id]) return;
+  state.view = "cat"; state.cat = id; state.sub = null; state.limit = PAGE;
+  render();
+  if (push) history.pushState({ c:id }, "", "#c/" + id);
+  $("#katalog").scrollIntoView({ behavior:"smooth", block:"start" });
+}
+
+function backToCats(push = true){
+  state.view = "cats"; state.cat = null; state.sub = null; state.limit = PAGE;
+  render();
+  if (push) history.pushState({}, "", location.pathname + location.search);
+  $("#rozdily").scrollIntoView({ behavior:"smooth", block:"start" });
+}
+
+function openFavs(){
+  state.view = "favs"; state.cat = null; state.sub = null; state.limit = PAGE;
+  render();
+  $("#katalog").scrollIntoView({ behavior:"smooth", block:"start" });
+}
+
+function goDeep(){
+  const line = $("#result-line");
+  line.classList.add("busy");
+  line.textContent = "Завантажуємо повні тексти…";
+  allChunks((d, t) => { line.textContent = `Завантажуємо повні тексти… ${d}/${t}`; })
+    .then(() => { state.deep = true; state.limit = PAGE; line.classList.remove("busy"); render(); })
+    .catch(() => { line.classList.remove("busy"); toast("Не вдалося завантажити тексти для глибокого пошуку"); render(); });
+}
+
+/* --------------------------------------------------------------------------
+   ПОДІЇ
+   -------------------------------------------------------------------------- */
+function bind(){
+  $("#cats").addEventListener("click", e => {
+    const b = e.target.closest("[data-cat]"); if (b) openCat(b.dataset.cat);
+  });
+  document.addEventListener("click", e => {
+    const f = e.target.closest(".site-footer [data-cat]");
+    if (f){ e.preventDefault(); openCat(f.dataset.cat); }
+  });
+
+  $("#chips").addEventListener("click", e => {
+    const b = e.target.closest("[data-sub]"); if (!b) return;
+    state.sub = b.dataset.sub || null; state.limit = PAGE; render();
+  });
+
+  $("#catalog").addEventListener("click", e => {
+    if (e.target.closest("#crumb-back")){ backToCats(); return; }
+    if (e.target.closest("#more")){ state.limit += PAGE; render(); return; }
+    const fav = e.target.closest("[data-fav]");
+    if (fav){ e.stopPropagation(); toggleFav(fav.dataset.fav); return; }
+    const card = e.target.closest(".card");
+    if (card) reader.open(card.dataset.id);
+  });
+  $("#catalog").addEventListener("keydown", e => {
+    const card = e.target.closest(".card");
+    if (card && (e.key === "Enter" || e.key === " ")){ e.preventDefault(); reader.open(card.dataset.id); }
+  });
+
+  $("#result-line").addEventListener("click", e => { if (e.target.closest("#go-deep")) goDeep(); });
+
+  let qt;
+  $("#q").addEventListener("input", e => {
+    state.query = e.target.value; state.limit = PAGE;
+    $("#q-clear").classList.toggle("show", !!state.query);
+    clearTimeout(qt); qt = setTimeout(render, 180);
+  });
+  $("#q-clear").addEventListener("click", () => {
+    $("#q").value = ""; state.query = ""; state.limit = PAGE;
+    $("#q-clear").classList.remove("show"); render(); $("#q").focus();
+  });
+  $("#empty-reset").addEventListener("click", () => {
+    $("#q").value = ""; state.query = ""; $("#q-clear").classList.remove("show");
+    backToCats();
+  });
+
+  reader.el.addEventListener("click", e => { if (e.target.closest("[data-close]")) reader.close(); });
+  addEventListener("keydown", e => {
+    if (reader.el.hidden) return;
+    if (e.key === "Escape") reader.close();
+    if (e.key === "ArrowLeft")  reader.step(-1);
+    if (e.key === "ArrowRight") reader.step(1);
+  });
+  $("#t-prev").addEventListener("click", () => reader.step(-1));
+  $("#t-next").addEventListener("click", () => reader.step(1));
+  $("#t-fav").addEventListener("click", () => reader.id && toggleFav(reader.id));
+  $("#t-speak").addEventListener("click", () => speech.toggle());
+  $("#t-print").addEventListener("click", () => print());
+  $("#t-size").addEventListener("click", () => {
+    state.sizeStep = (state.sizeStep + 1) % 3;
+    store.set("molytovnyk:size", state.sizeStep);
+    document.documentElement.style.setProperty("--reader-size", [1.22, 1.38, 1.56][state.sizeStep] + "rem");
+    toast(["Звичайний розмір", "Збільшений розмір", "Великий розмір"][state.sizeStep]);
+  });
+  $("#t-copy").addEventListener("click", async () => {
+    const p = BYID[reader.id], t = p && textOf(p.id);
+    if (!t){ toast("Текст ще завантажується"); return; }
+    try { await navigator.clipboard.writeText(p.title + "\n\n" + t.join("\n")); toast("Текст молитви скопійовано"); }
+    catch { toast("Не вдалося скопіювати"); }
+  });
+
+  addEventListener("popstate", () => route(false));
+
+  $("#theme-toggle").addEventListener("click", () => theme.toggle());
+
+  /* Шухляда меню на телефоні й планшеті. Закриваємо її не лише кнопкою:
+     дотиком повз меню, клавішею Esc і поверненням до широкого екрана —
+     інакше вона лишається розгорнутою поверх сторінки. */
+  const nav = $("#nav"), navBtn = $("#nav-toggle");
+  const setNav = open => {
+    nav.classList.toggle("open", open);
+    navBtn.setAttribute("aria-expanded", String(open));
+  };
+  navBtn.addEventListener("click", () => setNav(!nav.classList.contains("open")));
+  document.addEventListener("pointerdown", e => {
+    if (nav.classList.contains("open") && !nav.contains(e.target) && !navBtn.contains(e.target))
+      setNav(false);
+  });
+  addEventListener("keydown", e => { if (e.key === "Escape") setNav(false); });
+  const wide = matchMedia("(min-width: 1041px)");
+  const onWide = e => { if (e.matches) setNav(false); };
+  if (wide.addEventListener) wide.addEventListener("change", onWide); else wide.addListener(onWide);
+  $$("#nav a").forEach(a => a.addEventListener("click", e => {
+    setNav(false);
+    if (a.hasAttribute("data-open-favs")){ e.preventDefault(); openFavs(); }
+  }));
+
+  bindApp();
+
+  const header = $(".site-header"), toTop = $("#to-top");
+  addEventListener("scroll", () => {
+    header.classList.toggle("scrolled", scrollY > 12);
+    toTop.classList.toggle("show", scrollY > 700);
+  }, { passive:true });
+  toTop.addEventListener("click", () => scrollTo({ top:0, behavior:"smooth" }));
+}
+
+/* --------------------------------------------------------------------------
+   МАРШРУТИЗАЦІЯ
+   -------------------------------------------------------------------------- */
+function route(push){
+  const m = location.hash.match(/^#m\/(.+)$/);
+  const c = location.hash.match(/^#c\/(.+)$/);
+  if (m && BYID[m[1]]){ reader.open(m[1], false); return; }
+  if (!reader.el.hidden) reader.close(false);
+  if (c && CATBY[c[1]]) openCat(c[1], false);
+  else if (state.view === "cat" || state.view === "favs") backToCats(false);
+}
+
+/* --------------------------------------------------------------------------
+   СТАРТ
+   -------------------------------------------------------------------------- */
+function init(){
+  bootData();
+  FAQ = faqList();
+  $("#year").textContent = new Date().getFullYear();
+  theme.init();
+  if (window.SacredBackground) window.SacredBackground.start();
+  if (window.CrossStage) window.CrossStage.build();
+
+  if (!P.length){
+    $("#catalog").innerHTML = `<div class="empty"><p>Не вдалося завантажити покажчик молитов
+      (<code>data/index.js</code>). Перевірте, що тека <code>data/</code> лежить поряд із
+      <code>index.html</code>.</p></div>`;
+    $("#preloader").classList.add("done");
+    return;
+  }
+
+  buildFAQ(); buildLD(); buildFooter();
+
+  const params = new URLSearchParams(location.search);
+  const q = params.get("q");
+  if (q){ $("#q").value = q; state.query = q; $("#q-clear").classList.add("show"); }
+  const wantFavs = params.get("favs") === "1";      /* ярлик із маніфесту */
+
+  render();
+  paintToday();
+  bind();
+  if (speech.supported) speechSynthesis.getVoices();
+
+  /* ?m= і ?c= — «пласкі» адреси з карти сайту; #m/ і #c/ — навігація в застосунку */
+  const pm = params.get("m"), pc = params.get("c");
+  if (wantFavs) openFavs();
+  else if (pm && BYID[pm]) setTimeout(() => reader.open(pm, false), 320);
+  else if (pc && CATBY[pc]) openCat(pc, false);
+  else route(false);
+
+  setTimeout(() => $("#preloader").classList.add("done"), 420);
+}
+
+/* Покажчик підключено з defer — чекаємо на повне завантаження документа */
+if (document.readyState === "complete") init();
+else addEventListener("load", () => { init(); if (typeof THREE === "undefined" && window.CrossStage) window.CrossStage.fallback(); });
+
+})();
+</script>
+</body>
+</html>

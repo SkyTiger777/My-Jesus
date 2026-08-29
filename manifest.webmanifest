@@ -1,0 +1,44 @@
+{
+  "name": "Молитовник — молитви українською",
+  "short_name": "Молитовник",
+  "description": "Повний збірник молитов українською мовою: щоденне правило, вервиця, акафісти, дев’ятниці, хресна дорога — 27 розділів.",
+  "lang": "uk-UA",
+  "dir": "ltr",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui", "browser"],
+  "orientation": "any",
+  "background_color": "#FBF6EA",
+  "theme_color": "#FBF6EA",
+  "categories": ["books", "education", "lifestyle"],
+  "icons": [
+    { "src": "assets/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "assets/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "assets/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    {
+      "name": "Молитва дня",
+      "short_name": "Молитва дня",
+      "description": "Молитва на цю пору доби",
+      "url": "./#molytva-dnya",
+      "icons": [{ "src": "assets/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Розділи",
+      "short_name": "Розділи",
+      "description": "Зміст молитовника — 27 розділів",
+      "url": "./#rozdily",
+      "icons": [{ "src": "assets/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Збережені",
+      "short_name": "Збережені",
+      "description": "Молитви, які ви позначили",
+      "url": "./?favs=1",
+      "icons": [{ "src": "assets/icon-192.png", "sizes": "192x192" }]
+    }
+  ]
+}

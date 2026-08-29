@@ -1,0 +1,318 @@
+
+<!-- ==========================================================================
+     ГРАФІКА :: ФОНОВА СЦЕНА (власний WebGL) + 3D-ХРЕСТ (Three.js)
+     ========================================================================== -->
+<script src="https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js" defer
+        onerror="window.__noThree=true"></script>
+<script>
+"use strict";
+
+/* --------------------------------------------------------------------------
+   1. ФОН: промені божественного світла + золотий пил (сирий WebGL, 2 виклики)
+   -------------------------------------------------------------------------- */
+window.SacredBackground = (() => {
+  const cv = document.getElementById("sacred-canvas");
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let gl, rays, dust, dustBuf, dustCount = 0, raf = 0, t0 = performance.now();
+  let dpr = 1, mouse = { x: 0, y: 0 }, target = { x: 0, y: 0 }, scroll = 0, dark = 0;
+  let lastW = -1, lastH = -1;
+
+  const VS_QUAD = `attribute vec2 aXY;void main(){gl_Position=vec4(aXY,0.,1.);}`;
+
+  const FS_RAYS = `
+  precision highp float;
+  uniform vec2 uRes; uniform float uTime; uniform vec2 uMouse; uniform float uDark;
+  float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453123);}
+  float noise(vec2 p){
+    vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+    return mix(mix(hash(i),hash(i+vec2(1.,0.)),f.x),
+               mix(hash(i+vec2(0.,1.)),hash(i+vec2(1.,1.)),f.x),f.y);
+  }
+  float fbm(vec2 p){float a=0.5,s=0.0;for(int i=0;i<5;i++){s+=a*noise(p);p*=2.03;a*=0.5;}return s;}
+  void main(){
+    vec2 uv = gl_FragCoord.xy/uRes;
+    vec2 p  = (gl_FragCoord.xy - 0.5*uRes)/uRes.y;
+
+    /* Джерело світла — високо над сценою, легко йде за курсором */
+    vec2  src  = vec2(uMouse.x*0.22, 1.18 + uMouse.y*0.05);
+    vec2  d    = p - src;
+    float ang  = atan(d.x, -d.y);
+    float dist = length(d);
+
+    /* Стовпи світла: два шари шуму вздовж кута */
+    float r = fbm(vec2(ang*3.1, uTime*0.045)) * fbm(vec2(ang*8.4 - uTime*0.028, 1.7));
+    r = pow(max(r,0.0), 1.75);
+    float beam = r * smoothstep(2.35, 0.12, dist);
+
+    /* Серпанок кадила */
+    float haze = fbm(p*2.1 + vec2(uTime*0.018, -uTime*0.013)) * 0.55;
+    haze *= smoothstep(1.15, -0.15, uv.y);
+
+    /* Тепле сяйво горизонту */
+    float glow = smoothstep(1.25, 0.0, length(p - vec2(0.0, 0.95))) * 0.5;
+
+    vec3 col = mix(vec3(1.0,0.874,0.560), vec3(1.0,0.796,0.404), uDark);
+    float a = beam*mix(0.150,0.300,uDark) + haze*mix(0.045,0.105,uDark) + glow*mix(0.05,0.12,uDark);
+    a *= smoothstep(-0.05, 0.75, 1.0 - uv.y*0.72);
+    a = clamp(a, 0.0, 0.85);
+    gl_FragColor = vec4(col*a, a);          /* premultiplied alpha */
+  }`;
+
+  const VS_DUST = `
+  attribute vec3 aPos; attribute float aSeed;
+  uniform float uTime; uniform vec2 uMouse; uniform float uScroll; uniform float uDpr;
+  varying float vA; varying float vS;
+  void main(){
+    float z = aPos.z;                                  /* глибина 0..1 */
+    float y = fract(aPos.y + uTime*mix(0.006,0.026,z) + uScroll*mix(0.02,0.11,z));
+    float sway = sin(uTime*0.55 + aSeed*37.0)*0.018*z + uMouse.x*0.035*z;
+    float x = fract(aPos.x + sway + 1.0);
+    vec2 c = vec2(x, y)*2.0 - 1.0;
+    gl_Position = vec4(c, 0.0, 1.0);
+    gl_PointSize = mix(1.4, 5.2, z) * uDpr;
+    vA = mix(0.12, 0.62, z) * smoothstep(0.0,0.10,y) * smoothstep(1.0,0.88,y);
+    vS = aSeed;
+  }`;
+
+  const FS_DUST = `
+  precision mediump float;
+  varying float vA; varying float vS;
+  void main(){
+    vec2 c = gl_PointCoord - 0.5;
+    float a = smoothstep(0.5, 0.0, length(c));
+    a = pow(a, 2.4) * vA;
+    vec3 gold = mix(vec3(0.86,0.71,0.30), vec3(1.0,0.96,0.80), vS);
+    gl_FragColor = vec4(gold*a, a);
+  }`;
+
+  function compile(src, type){
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  }
+  function program(vs, fs){
+    const p = gl.createProgram();
+    gl.attachShader(p, compile(vs, gl.VERTEX_SHADER));
+    gl.attachShader(p, compile(fs, gl.FRAGMENT_SHADER));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    const u = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+    for (let i = 0; i < n; i++){ const nm = gl.getActiveUniform(p, i).name; u[nm] = gl.getUniformLocation(p, nm); }
+    return { p, u };
+  }
+
+  function resize(){
+    /* На телефоні смуга адреси то ховається, то з'являється — це сиплеться
+       подіями resize, у яких змінюється лише висота. Перемальовувати полотно
+       щоразу задорого, тож дрібні зміни висоти при незмінній ширині пропускаємо. */
+    if (lastW === innerWidth && Math.abs(lastH - innerHeight) < 130) return;
+    lastW = innerWidth; lastH = innerHeight;
+    dpr = Math.min(devicePixelRatio || 1, innerWidth < 760 ? 1.5 : 1.75);
+    const w = Math.floor(innerWidth * dpr), h = Math.floor(innerHeight * dpr);
+    if (cv.width !== w || cv.height !== h){ cv.width = w; cv.height = h; }
+    gl.viewport(0, 0, w, h);
+  }
+
+  function frame(now){
+    const t = (now - t0) / 1000;
+    mouse.x += (target.x - mouse.x) * 0.045;
+    mouse.y += (target.y - mouse.y) * 0.045;
+
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    /* Промені — premultiplied alpha */
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.useProgram(rays.p);
+    gl.uniform2f(rays.u.uRes, cv.width, cv.height);
+    gl.uniform1f(rays.u.uTime, t);
+    gl.uniform2f(rays.u.uMouse, mouse.x, mouse.y);
+    gl.uniform1f(rays.u.uDark, dark);
+    gl.bindBuffer(gl.ARRAY_BUFFER, rays.buf);
+    gl.enableVertexAttribArray(rays.aXY);
+    gl.vertexAttribPointer(rays.aXY, 2, gl.FLOAT, false, 0, 0);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+    /* Пил — адитивне змішування */
+    gl.blendFunc(gl.ONE, gl.ONE);
+    gl.useProgram(dust.p);
+    gl.uniform1f(dust.u.uTime, t);
+    gl.uniform2f(dust.u.uMouse, mouse.x, mouse.y);
+    gl.uniform1f(dust.u.uScroll, scroll);
+    gl.uniform1f(dust.u.uDpr, dpr);
+    gl.bindBuffer(gl.ARRAY_BUFFER, dustBuf);
+    gl.enableVertexAttribArray(dust.aPos);
+    gl.vertexAttribPointer(dust.aPos, 3, gl.FLOAT, false, 16, 0);
+    gl.enableVertexAttribArray(dust.aSeed);
+    gl.vertexAttribPointer(dust.aSeed, 1, gl.FLOAT, false, 16, 12);
+    gl.drawArrays(gl.POINTS, 0, dustCount);
+
+    raf = requestAnimationFrame(frame);
+  }
+
+  function start(){
+    if (!cv) return false;
+    try {
+      gl = cv.getContext("webgl", { alpha:true, premultipliedAlpha:true, antialias:false, depth:false, powerPreference:"low-power" })
+        || cv.getContext("experimental-webgl", { alpha:true });
+      if (!gl) return false;
+
+      rays = program(VS_QUAD, FS_RAYS);
+      rays.aXY = gl.getAttribLocation(rays.p, "aXY");
+      rays.buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, rays.buf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+
+      dust = program(VS_DUST, FS_DUST);
+      dust.aPos  = gl.getAttribLocation(dust.p, "aPos");
+      dust.aSeed = gl.getAttribLocation(dust.p, "aSeed");
+      dustCount = innerWidth < 480 ? 150 : innerWidth < 760 ? 230 : 460;
+      const data = new Float32Array(dustCount * 4);
+      for (let i = 0; i < dustCount; i++){
+        data[i*4]   = Math.random();
+        data[i*4+1] = Math.random();
+        data[i*4+2] = Math.pow(Math.random(), 1.4);
+        data[i*4+3] = Math.random();
+      }
+      dustBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, dustBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+
+      gl.enable(gl.BLEND);
+      gl.disable(gl.DEPTH_TEST);
+      resize();
+      addEventListener("resize", resize, { passive:true });
+      addEventListener("pointermove", e => {
+        target.x = (e.clientX / innerWidth) * 2 - 1;
+        target.y = (e.clientY / innerHeight) * 2 - 1;
+      }, { passive:true });
+      addEventListener("scroll", () => { scroll = scrollY / Math.max(1, innerHeight); }, { passive:true });
+
+      if (reduced){ frame(performance.now()); cancelAnimationFrame(raf); }
+      else raf = requestAnimationFrame(frame);
+
+      /* Пауза, коли вкладку сховано — не гріємо батарею намарно */
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden){ cancelAnimationFrame(raf); raf = 0; }
+        else if (!raf && !reduced){ t0 = performance.now() - 1000; raf = requestAnimationFrame(frame); }
+      });
+      return true;
+    } catch (err){
+      cv.style.display = "none";
+      return false;
+    }
+  }
+
+  return { start, setDark(v){ dark = v ? 1 : 0; } };
+})();
+
+/* --------------------------------------------------------------------------
+   2. ГЕРОЙ: обертовий 3D-хрест зі німбом (Three.js)
+       Якщо бібліотека недоступна — вмикається CSS-хрест (.no-three).
+   -------------------------------------------------------------------------- */
+window.CrossStage = (() => {
+  const cv = document.getElementById("cross-stage");
+  const host = cv && cv.parentElement;
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let renderer, scene, camera, group, ring, motes, raf = 0, tilt = { x:0, y:0 };
+
+  function fallback(){
+    if (host) host.classList.add("no-three");
+    if (cv) cv.style.display = "none";
+  }
+
+  function build(){
+    if (window.__noThree || typeof THREE === "undefined" || !cv){ fallback(); return; }
+    try {
+      renderer = new THREE.WebGLRenderer({ canvas:cv, alpha:true, antialias:true, powerPreference:"low-power" });
+      renderer.setPixelRatio(Math.min(devicePixelRatio || 1, innerWidth < 760 ? 1.6 : 2));
+    } catch (e){ fallback(); return; }
+
+    scene  = new THREE.Scene();
+    camera = new THREE.PerspectiveCamera(34, 1, 0.1, 100);
+    camera.position.set(0, 0, 10.2);
+
+    /* Глибша база + сильний вузький блиск = метал, а не пласка жовта площина */
+    const gold = new THREE.MeshPhongMaterial({
+      color: 0x9C7A1E, specular: 0xFFF8E2, shininess: 170,
+      emissive: 0x140C01, reflectivity: 1
+    });
+
+    group = new THREE.Group();
+    const beamV = new THREE.Mesh(new THREE.BoxGeometry(0.58, 4.45, 0.40), gold);
+    const beamH = new THREE.Mesh(new THREE.BoxGeometry(2.72, 0.58, 0.40), gold);
+    beamH.position.y = 0.92;
+    group.add(beamV, beamH);
+    group.scale.setScalar(0.94);
+
+    /* Німб */
+    ring = new THREE.Mesh(
+      new THREE.TorusGeometry(2.05, 0.042, 12, 128),
+      new THREE.MeshBasicMaterial({ color: 0xF6E7B4, transparent:true, opacity:0.72 })
+    );
+    ring.position.y = 0.92;
+    ring.rotation.x = Math.PI * 0.42;
+    group.add(ring);
+
+    /* Іскри навколо хреста */
+    const N = 160, pos = new Float32Array(N*3);
+    for (let i = 0; i < N; i++){
+      const a = Math.random()*Math.PI*2, r = 2.4 + Math.random()*2.4;
+      pos[i*3]   = Math.cos(a)*r;
+      pos[i*3+1] = (Math.random()-0.5)*6.4;
+      pos[i*3+2] = Math.sin(a)*r;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    motes = new THREE.Points(g, new THREE.PointsMaterial({
+      color: 0xF6E7B4, size: 0.075, transparent:true, opacity:0.75,
+      blending: THREE.AdditiveBlending, depthWrite:false, sizeAttenuation:true
+    }));
+    scene.add(motes);
+    scene.add(group);
+
+    /* Низький ambient лишає грані розрізненими — саме це дає золотий градієнт */
+    scene.add(new THREE.AmbientLight(0xFFE3AE, 0.30));
+    const key  = new THREE.DirectionalLight(0xFFF8E4, 2.05); key.position.set(4.5, 7, 5.5);  scene.add(key);
+    const fill = new THREE.DirectionalLight(0xE3C66B, 0.62); fill.position.set(-6, 1.5, 3);  scene.add(fill);
+    const rim  = new THREE.PointLight(0xFFD98A, 2.4, 26);    rim.position.set(-4.5, 3.5, -3); scene.add(rim);
+    const back = new THREE.PointLight(0x87263A, 2.2, 26);    back.position.set(1.5, -3.5, -6.5); scene.add(back);
+
+    resize();
+    addEventListener("resize", resize, { passive:true });
+    addEventListener("pointermove", e => {
+      tilt.y = (e.clientX / innerWidth - 0.5) * 0.6;
+      tilt.x = (e.clientY / innerHeight - 0.5) * 0.4;
+    }, { passive:true });
+
+    if (reduced){ render(0); }
+    else raf = requestAnimationFrame(loop);
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden){ cancelAnimationFrame(raf); raf = 0; }
+      else if (!raf && !reduced) raf = requestAnimationFrame(loop);
+    });
+  }
+
+  function resize(){
+    if (!renderer || !host) return;
+    const s = Math.max(1, Math.min(host.clientWidth, host.clientHeight));
+    renderer.setSize(s, s, false);
+    cv.style.width = s + "px"; cv.style.height = s + "px";
+    camera.aspect = 1; camera.updateProjectionMatrix();
+  }
+
+  function render(t){
+    group.rotation.y = t * 0.00028 + tilt.y;
+    group.rotation.x = Math.sin(t * 0.00019) * 0.10 + tilt.x;
+    group.position.y = Math.sin(t * 0.00045) * 0.14 - 0.30;
+    ring.rotation.z  = t * 0.00042;
+    motes.rotation.y = -t * 0.00011;
+    renderer.render(scene, camera);
+  }
+  function loop(t){ render(t); raf = requestAnimationFrame(loop); }
+
+  return { build, fallback };
+})();
+</script>

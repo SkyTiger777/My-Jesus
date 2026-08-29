@@ -1,0 +1,316 @@
+
+<script>
+/* Анімацію появи вмикаємо, лише якщо її справді є чим відтворити.
+   Інакше .reveal не має жодного ефекту й вміст видимий одразу. */
+(function(){ try {
+  if ("IntersectionObserver" in window && !matchMedia("(prefers-reduced-motion: reduce)").matches)
+    document.documentElement.classList.add("js-anim");
+} catch (e) {} })();
+</script>
+
+<div id="preloader" role="status" aria-live="polite">
+  <div class="preloader-inner">
+    <div class="preloader-cross" aria-hidden="true"></div>
+    <p>Господи, відкрий уста мої</p>
+  </div>
+</div>
+
+<!-- Полотно WebGL: промені божественного світла та золотий пил -->
+<canvas id="sacred-canvas" aria-hidden="true"></canvas>
+
+<!-- ==========================================================================
+     СПРАЙТ ІКОНОГРАФІЇ — по символу на кожен із 27 розділів
+     ========================================================================== -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <linearGradient id="gg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FBF0CE"/><stop offset="42%" stop-color="#E3C66B"/>
+      <stop offset="72%" stop-color="#D4AF37"/><stop offset="100%" stop-color="#8E6E1C"/>
+    </linearGradient>
+    <g id="i-search"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></g>
+    <g id="i-close"><path d="M6 6l12 12M18 6L6 18"/></g>
+    <g id="i-menu"><path d="M4 7h16M4 12h16M4 17h16"/></g>
+    <g id="i-arrow"><path d="M5 12h14M13 6l6 6-6 6"/></g>
+    <g id="i-up"><path d="M12 19V5M6 11l6-6 6 6"/></g>
+    <g id="i-star"><path d="M12 3.5l2.6 5.6 6 .8-4.4 4.2 1.1 6-5.3-2.9-5.3 2.9 1.1-6L3.4 9.9l6-.8z"/></g>
+    <g id="i-copy"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></g>
+    <g id="i-print"><path d="M7 9V4h10v5"/><rect x="4" y="9" width="16" height="7" rx="2"/><path d="M7 14h10v6H7z"/></g>
+    <g id="i-speak"><path d="M11 5 6.5 9H3v6h3.5L11 19z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18 6a8.5 8.5 0 0 1 0 12"/></g>
+    <g id="i-stop"><rect x="6" y="6" width="12" height="12" rx="2"/></g>
+    <g id="i-sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></g>
+    <g id="i-moon"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></g>
+    <g id="i-aa"><path d="M4 18 8.5 6l4.5 12M5.6 14h5.8"/><path d="M15 18l3.5-9 3.5 9M16.2 15.2h4.6"/></g>
+    <g id="i-empty"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5s1.3 1.5 3.5 1.5 3.5-1.5 3.5-1.5M9 9.5h.01M15 9.5h.01"/></g>
+
+    <!-- Сакральна іконографія розділів -->
+    <symbol id="art-sunrise" viewBox="0 0 64 64"><g fill="none" stroke="url(#gg)" stroke-width="2" stroke-linecap="round"><path d="M8 46h48"/><path d="M16 46a16 16 0 0 1 32 0"/><path d="M32 12v7M14.5 19.5l5 5M49.5 19.5l-5 5M4 34h6M54 34h6"/><path d="M4 54h56" opacity=".5"/></g></symbol>
+    <symbol id="art-cross" viewBox="0 0 64 64"><g fill="none" stroke="url(#gg)" stroke-width="2.4" stroke-linecap="round"><path d="M32 8v48M18 22h28"/><circle cx="32" cy="22" r="15" opacity=".35" stroke-width="1.2"/></g></symbol>
+    <symbol id="art-trinity" viewBox="0 0 64 64"><g fill="none" stroke="url(#gg)" stroke-width="2"><circle cx="32" cy="24" r="12"/><circle cx="22" cy="40" r="12"/><circle cx="42" cy="40" r="12"/></g></symbol>
+    <symbol id="art-dove" viewBox="0 0 64 64"><g fill="none" stroke="url(#gg)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 40c8-2 12-8 14-14 2-6 7-10 14-10 6 0 12 4 12 10 0 5-4 8-8 8"/><path d="M26 26c-4 8-10 14-18 16 6 6 16 8 24 4 7-3 12-10 12-18"/></g></symbol>
+    <symbol id="art-dove2" viewBox="0 0 64 64"><g fill="none" stroke="url(#gg)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 38c8-2 12-8 14-14 2-6 7-9 13-9 5 0 10 4 10 9 0 4-3 7-7 7"/><path d="M28 24c-4 8-10 14-18 16 6 6 16 8 24 4 6-3 11-9 11-16"/><circle cx="44" cy="46" r="7" opacity=".55"/></g></symbol>
+    <symbol id="art-chalice" viewBox="0 0 64 64"><g fill="none" stroke="url(#gg)" stroke-width="2" stroke-linecap="round"><path d="M20 16h24l-3 12a9 9 0 0 1-18 0z"/><path d="M32 37v11M22 52h20"/><path d="M20 16c0 8 5 14 12 14s12-6 12-14" opacity=".4"/></g></symbol>
+    <symbol id="art-star" viewBox="0 0 64 64"><g fill="none" stroke="url(#gg)" stroke-width="2" stroke-linejoin="round"><path d="M32 6l5 21 21 5-21 5-5 21-5-21-21-5 21-5z"/><circle cx="32" cy="32" r="6" opacity=".5"/></g></symbol>
+    <symbol id="art-candle" viewBox="0 0 64 64"><g fill="none" stroke="url(#gg)" stroke-width="2" stroke-linecap="round"><path d="M32 12c5 5 5 9 0 12-5-3-5-7 0-12z"/><path d="M24 26h16v28H24z"/><path d="M18 56h28"/></g></symbol>
+    <symbol id="art-hands" viewBox="0 0 64 64"><g fill="none" stroke="url(#gg)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M28 54V22c0-4 6-4 6 0v32"/><path d="M28 54c-8-2-12-8-12-16V22c0-4 5-4 5 0v10"/><path d="M34 54c8-2 12-8 12-16V22c0-4-5-4-5 0v10"/><path d="M22 54h20"/></g></symbol>
+    <symbol id="art-angel" viewBox="0 0 64 64"><g fill="none" stroke="url(#gg)" stroke-width="2" stroke-linecap="round"><circle cx="32" cy="18" r="6"/><path d="M32 28c-6 0-10 5-10 11v13h20V39c0-6-4-11-10-11z"/><path d="M22 32C14 30 8 34 6 42c6 2 12 0 16-4M42 32c8-2 14 2 16 10-6 2-12 0-16-4"/></g></symbol>
+    <symbol id="art-crown" viewBox="0 0 64 64"><g fill="none" stroke="url(#gg)" stroke-width="2" stroke-linejoin="round"><path d="M12 44 8 20l12 9 12-15 12 15 12-9-4 24z"/><path d="M12 50h40"/></g></symbol>
+    <symbol id="art-bread" viewBox="0 0 64 64"><g fill="none" stroke="url(#gg)" stroke-width="2" stroke-linecap="round"><ellipse cx="32" cy="34" rx="20" ry="13"/><path d="M22 30l20 8M42 30l-20 8" opacity=".55"/><path d="M32 6v10M27 12l5-6 5 6" opacity=".7"/></g></symbol>
+    <symbol id="art-moon" viewBox="0 0 64 64"><g fill="none" stroke="url(#gg)" stroke-width="2" stroke-linecap="round"><path d="M42 12a20 20 0 1 0 12 26 16 16 0 0 1-12-26z"/><path d="M18 14l1.5 4.5L24 20l-4.5 1.5L18 26l-1.5-4.5L12 20l4.5-1.5z"/></g></symbol>
+    <symbol id="art-book" viewBox="0 0 64 64"><g fill="none" stroke="url(#gg)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M32 18v32"/><path d="M32 18c-5-4-12-6-20-6v32c8 0 15 2 20 6 5-4 12-6 20-6V12c-8 0-15 2-20 6z"/></g></symbol>
+    <symbol id="art-heart" viewBox="0 0 64 64"><g fill="none" stroke="url(#gg)" stroke-width="2" stroke-linecap="round"><path d="M32 54S12 41 12 28a10 10 0 0 1 20-4 10 10 0 0 1 20 4c0 13-20 26-20 26z"/><path d="M32 16c3-4 2-8 0-10-2 2-3 6 0 10z"/></g></symbol>
+    <symbol id="art-rosary" viewBox="0 0 64 64"><g fill="none" stroke="url(#gg)" stroke-width="2" stroke-linecap="round"><circle cx="32" cy="26" r="16"/><path d="M32 42v10M27 52h10"/><circle cx="32" cy="10" r="2.4"/><circle cx="48" cy="26" r="2.4"/><circle cx="16" cy="26" r="2.4"/><circle cx="32" cy="42" r="2.4"/></g></symbol>
+    <symbol id="art-shield" viewBox="0 0 64 64"><g fill="none" stroke="url(#gg)" stroke-width="2" stroke-linejoin="round"><path d="M32 8 12 15v16c0 12 9 21 20 25 11-4 20-13 20-25V15z"/><path d="M32 20v20M24 28h16"/></g></symbol>
+    <symbol id="art-halo" viewBox="0 0 64 64"><g fill="none" stroke="url(#gg)" stroke-width="2" stroke-linecap="round"><circle cx="32" cy="20" r="9"/><circle cx="32" cy="20" r="14" opacity=".4" stroke-width="1.3"/><path d="M16 56c0-9 7-16 16-16s16 7 16 16"/><path d="M32 3v4M20 8l2 3.5M44 8l-2 3.5" opacity=".7"/></g></symbol>
+    <symbol id="art-child" viewBox="0 0 64 64"><g fill="none" stroke="url(#gg)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="26" cy="22" r="8"/><path d="M14 54v-6c0-7 5-12 12-12s12 5 12 12v6"/><path d="M48 14l2 6 6 2-6 2-2 6-2-6-6-2 6-2z"/></g></symbol>
+    <symbol id="art-heal" viewBox="0 0 64 64"><g fill="none" stroke="url(#gg)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M32 52S14 40 14 28a9 9 0 0 1 18-4 9 9 0 0 1 18 4c0 12-18 24-18 24z"/><path d="M32 22v14M25 29h14" opacity=".85"/></g></symbol>
+    <symbol id="art-road" viewBox="0 0 64 64"><g fill="none" stroke="url(#gg)" stroke-width="2" stroke-linecap="round"><path d="M22 58c0-14 20-18 20-30S28 14 28 6"/><path d="M46 10v16M40 15h12" stroke-width="2.2"/><path d="M6 58h52" opacity=".45"/></g></symbol>
+    <symbol id="art-bless" viewBox="0 0 64 64"><g fill="none" stroke="url(#gg)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M26 56V26c0-4 6-4 6 0v14"/><path d="M32 34c0-4 6-4 6 0v8M38 36c0-4 6-4 6 0v10c0 6-5 10-11 10h-6c-7 0-13-6-13-13V30c0-4 5-4 5 0v8"/><path d="M32 6v10M27 11h10" opacity=".8"/></g></symbol>
+    <symbol id="art-gate" viewBox="0 0 64 64"><g fill="none" stroke="url(#gg)" stroke-width="2" stroke-linecap="round"><path d="M14 56V30a18 18 0 0 1 36 0v26"/><path d="M32 56V30M14 56h36"/><path d="M32 4v8M18 12l4 5M46 12l-4 5" opacity=".7"/></g></symbol>
+    <symbol id="art-nine" viewBox="0 0 64 64"><g fill="none" stroke="url(#gg)" stroke-width="2"><circle cx="32" cy="32" r="22" opacity=".45"/><g stroke-linecap="round"><circle cx="32" cy="12" r="2.6"/><circle cx="46" cy="18" r="2.6"/><circle cx="52" cy="32" r="2.6"/><circle cx="46" cy="46" r="2.6"/><circle cx="32" cy="52" r="2.6"/><circle cx="18" cy="46" r="2.6"/><circle cx="12" cy="32" r="2.6"/><circle cx="18" cy="18" r="2.6"/><circle cx="32" cy="32" r="3.4"/></g></g></symbol>
+    <symbol id="art-way" viewBox="0 0 64 64"><g fill="none" stroke="url(#gg)" stroke-width="2" stroke-linecap="round"><path d="M40 10v40M30 20h20"/><path d="M10 56c4-8 10-12 18-14" opacity=".8"/><path d="M12 44h4M18 38h4M26 34h4" opacity=".6"/></g></symbol>
+    <symbol id="art-praise" viewBox="0 0 64 64"><g fill="none" stroke="url(#gg)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 56V32c0-4 5-4 5 0v6M25 38V26c0-4 5-4 5 0v12M30 38V28c0-4 5-4 5 0v10M35 40V32c0-4 5-4 5 0v14c0 6-4 10-10 10h-4c-6 0-11-4-11-10"/><path d="M32 6v8M18 12l3 4M46 12l-3 4" opacity=".75"/></g></symbol>
+    <symbol id="art-censer" viewBox="0 0 64 64"><g fill="none" stroke="url(#gg)" stroke-width="2" stroke-linecap="round"><path d="M32 6v6"/><path d="M18 14l14-4 14 4"/><path d="M18 14v10M46 14v10M32 10v14"/><path d="M18 30h28l-3 12a11 11 0 0 1-22 0z"/><path d="M20 26h24"/></g></symbol>
+    <symbol id="art-scroll" viewBox="0 0 64 64"><g fill="none" stroke="url(#gg)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 10h28a6 6 0 0 1 0 12H24"/><path d="M18 10a6 6 0 0 0 0 12v26a6 6 0 0 0 6 6h22a6 6 0 0 0 6-6V22"/><path d="M28 32h16M28 40h12" opacity=".7"/></g></symbol>
+  </defs>
+</svg>
+
+<div class="page">
+
+<!-- ==========================================================================
+     ШАПКА
+     ========================================================================== -->
+<header class="site-header" id="top">
+  <div class="wrap">
+    <a class="brand" href="#top">
+      <span class="brand-mark" aria-hidden="true">&#10013;</span>
+      <span>Молитовник<small>Молитви українською</small></span>
+    </a>
+
+    <nav class="nav" id="nav" aria-label="Головна навігація">
+      <a href="#rozdily">Розділи</a>
+      <a href="#molytva-dnya">Молитва дня</a>
+      <a href="#katalog" data-open-favs>Збережені</a>
+      <a href="#pytannia">Питання</a>
+    </nav>
+
+    <div class="header-tools">
+      <button class="icon-btn" id="theme-toggle" type="button" aria-label="Змінити тему оформлення" title="Світла / нічна тема">
+        <svg viewBox="0 0 24 24" id="theme-icon"><use href="#i-moon"></use></svg>
+      </button>
+      <button class="icon-btn nav-toggle" id="nav-toggle" type="button" aria-label="Відкрити меню" aria-expanded="false" aria-controls="nav">
+        <svg viewBox="0 0 24 24"><use href="#i-menu"></use></svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main>
+
+<!-- ==========================================================================
+     ГЕРОЙ
+     ========================================================================== -->
+<section class="hero">
+  <div class="wrap hero-grid">
+    <div>
+      <p class="eyebrow reveal">Молитовник</p>
+      <h1 class="reveal" data-delay="1">Молитва — <span class="gold-text">могутній засіб</span> спасіння</h1>
+      <p class="hero-lede reveal" data-delay="2">
+        Повний збірник молитов українською мовою: від щоденного правила
+        до акафістів, вервиці та хресної дороги. Двадцять сім розділів —
+        на кожну годину, кожну потребу і кожен стан душі.
+      </p>
+      <div class="hero-actions reveal" data-delay="3">
+        <a class="btn" href="#rozdily">Обрати розділ</a>
+        <a class="btn btn--ghost" href="#molytva-dnya">Молитва дня</a>
+      </div>
+      <div class="hero-stats reveal" data-delay="3">
+        <div><b id="stat-total">—</b><span>молитов</span></div>
+        <div><b id="stat-cats">—</b><span>розділів</span></div>
+        <div><b id="stat-time">—</b><span>пора молитви</span></div>
+      </div>
+    </div>
+
+    <div class="hero-visual" aria-hidden="true">
+      <span class="halo-ring"></span>
+      <span class="halo-ring"></span>
+      <canvas id="cross-stage"></canvas>
+      <div class="css-cross"><i></i><i></i></div>
+    </div>
+  </div>
+</section>
+
+<!-- ==========================================================================
+     МОЛИТВА ДНЯ
+     ========================================================================== -->
+<section class="section" id="molytva-dnya" style="padding-top:0">
+  <div class="wrap">
+    <div class="glass today-card reveal" id="today-card">
+      <p class="eyebrow" id="today-kicker">Молитва на цю годину</p>
+      <h3 id="today-title">—</h3>
+      <p id="today-excerpt">—</p>
+      <button class="btn" type="button" id="today-open">Читати повністю</button>
+    </div>
+  </div>
+</section>
+
+<!-- ==========================================================================
+     РОЗДІЛИ
+     ========================================================================== -->
+<section class="section" id="rozdily">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <p class="eyebrow" style="justify-content:center">Зміст молитовника</p>
+      <h2>Двадцять сім розділів</h2>
+      <p>Оберіть розділ — або скористайтеся пошуком, щоб знайти молитву
+         за назвою чи рядком тексту в усьому збірнику.</p>
+    </div>
+    <div class="cats reveal" id="cats"></div>
+  </div>
+</section>
+
+<!-- ==========================================================================
+     КАТАЛОГ
+     ========================================================================== -->
+<section class="section" id="katalog" style="padding-top:0">
+  <div class="wrap">
+    <div class="glass toolbar reveal" role="search">
+      <div class="toolbar-row">
+        <div class="search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-search"></use></svg>
+          <label class="sr-only" for="q">Пошук молитви</label>
+          <input type="search" id="q" placeholder="Пошук: «Отче наш», «зцілення», «Ангеле Божий»…" autocomplete="off" spellcheck="false">
+          <button class="search-clear" id="q-clear" type="button" aria-label="Очистити пошук">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><use href="#i-close"></use></svg>
+          </button>
+        </div>
+        <p class="result-line" id="result-line" role="status" aria-live="polite">&nbsp;</p>
+      </div>
+      <div class="toolbar-row" id="subs-row" hidden>
+        <div class="chips" id="chips" role="group" aria-label="Фільтр за підрозділом"></div>
+      </div>
+    </div>
+
+    <div id="catalog"></div>
+
+    <div class="empty" id="empty" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-empty"></use></svg>
+      <p id="empty-text">За цим запитом молитов не знайдено.<br>Спробуйте інше слово — або поверніться до розділів.</p>
+      <button class="btn btn--ghost" type="button" id="empty-reset">До розділів</button>
+    </div>
+  </div>
+</section>
+
+<!-- ==========================================================================
+     FAQ
+     ========================================================================== -->
+<section class="section" id="pytannia">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <p class="eyebrow" style="justify-content:center">Часті запитання</p>
+      <h2>Про молитву і молитовник</h2>
+    </div>
+    <div class="faq reveal" id="faq"></div>
+  </div>
+</section>
+
+</main>
+
+<!-- ==========================================================================
+     ПІДВАЛ
+     ========================================================================== -->
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div>
+        <a class="brand" href="#top" style="margin-bottom:.9rem">
+          <span class="brand-mark" aria-hidden="true">&#10013;</span>
+          <span>Молитовник<small>Молитви українською</small></span>
+        </a>
+        <p style="color:var(--text-soft);font-size:.98rem;max-width:38ch;margin:0">
+          Понад тисяча молитовних текстів українською мовою —
+          для дому, дороги та храму.
+        </p>
+      </div>
+      <div>
+        <h5>Головні розділи</h5>
+        <ul id="footer-cats-a"></ul>
+      </div>
+      <div>
+        <h5>Ще розділи</h5>
+        <ul id="footer-cats-b"></ul>
+      </div>
+    </div>
+    <div class="rule"><span>&#10038;</span></div>
+    <div class="offline-line" id="offline-line" hidden>
+      <button type="button" id="offline-go">Зберегти всі молитви на пристрій</button>
+      <span id="offline-state">щоб читати без інтернету</span>
+    </div>
+    <div class="footer-note">
+      <span>&copy; <span id="year">2026</span> Молитовник. Тексти молитов — традиційне літургійне надбання.</span>
+      <span id="footer-count">—</span>
+    </div>
+  </div>
+</footer>
+
+</div><!-- /.page -->
+
+<!-- ==========================================================================
+     МОДАЛЬНИЙ ЧИТАЧ
+     ========================================================================== -->
+<div class="reader" id="reader" role="dialog" aria-modal="true" aria-labelledby="reader-title" hidden>
+  <div class="reader-veil" data-close></div>
+  <div class="reader-panel">
+    <div class="reader-head">
+      <p class="eyebrow" id="reader-kicker">Молитва</p>
+      <h2 id="reader-title">—</h2>
+      <button class="reader-close" type="button" data-close aria-label="Закрити молитву">
+        <svg viewBox="0 0 24 24"><use href="#i-close"></use></svg>
+      </button>
+    </div>
+    <div class="reader-body" id="reader-body" tabindex="0"></div>
+    <div class="reader-foot">
+      <button class="tool" type="button" id="t-size" aria-label="Змінити розмір тексту">
+        <svg viewBox="0 0 24 24"><use href="#i-aa"></use></svg><span>Розмір</span>
+      </button>
+      <button class="tool" type="button" id="t-speak" aria-pressed="false" title="Слухати молитву">
+        <svg viewBox="0 0 24 24"><use href="#i-speak"></use></svg><span>Слухати</span>
+      </button>
+      <button class="tool" type="button" id="t-fav" aria-pressed="false" title="Зберегти молитву">
+        <svg viewBox="0 0 24 24"><use href="#i-star"></use></svg><span>Зберегти</span>
+      </button>
+      <button class="tool" type="button" id="t-copy" title="Копіювати текст">
+        <svg viewBox="0 0 24 24"><use href="#i-copy"></use></svg><span>Копіювати</span>
+      </button>
+      <button class="tool" type="button" id="t-print" title="Роздрукувати">
+        <svg viewBox="0 0 24 24"><use href="#i-print"></use></svg><span>Друк</span>
+      </button>
+      <div class="reader-nav spacer">
+        <button class="tool" type="button" id="t-prev" title="Попередня молитва">Попередня</button>
+        <button class="tool" type="button" id="t-next" title="Наступна молитва">Наступна</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<button class="to-top" id="to-top" type="button" aria-label="Догори">
+  <svg viewBox="0 0 24 24"><use href="#i-up"></use></svg>
+</button>
+
+<!-- Пропозиція встановити застосунок. Показуємо лише тоді, коли браузер
+     справді готовий його встановити, і більше не показуємо після відмови. -->
+<div class="install-bar" id="install-bar" role="dialog" aria-label="Встановити молитовник" hidden>
+  <img src="assets/icon-192.png" alt="" width="42" height="42">
+  <div>
+    <b>Молитовник на телефон</b>
+    <small>Відкриватиметься з піктограми й працюватиме без інтернету</small>
+  </div>
+  <button class="btn" type="button" id="install-go">Встановити</button>
+  <button class="close" type="button" id="install-no" aria-label="Не встановлювати">
+    <svg viewBox="0 0 24 24"><use href="#i-close"></use></svg>
+  </button>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<!-- Покажчик усіх молитов; повні тексти вантажаться розділами на вимогу -->
+<script defer src="data/index.js__V__"></script>
